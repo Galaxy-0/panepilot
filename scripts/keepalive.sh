@@ -69,35 +69,40 @@ need_rotate() {
 do_rotate() {
     local today=$(date +%Y-%m-%d)
     local archive_dir="$LOG_DIR/archive"
+    local rotated_count=0
 
     mkdir -p "$archive_dir" 2>/dev/null
 
-    log "开始日志轮转"
-
-    # 轮转各个日志文件
+    # 轮转各个日志文件（使用 mv 避免竞态条件）
     for log_file in "$LOG_DIR"/*.log; do
         [ -f "$log_file" ] || continue
 
         local basename=$(basename "$log_file" .log)
         local archive_file="$archive_dir/${basename}-${today}.log"
 
-        # 如果今天的归档文件不存在，则复制当前日志
+        # 如果今天的归档文件不存在，则移动当前日志
         if [ ! -f "$archive_file" ]; then
-            cp "$log_file" "$archive_file" 2>/dev/null && \
-            : > "$log_file"  # 清空原文件
+            # mv 是原子操作，不会丢失数据
+            if mv "$log_file" "$archive_file" 2>/dev/null; then
+                # 创建新的空日志文件
+                touch "$log_file" 2>/dev/null
+                rotated_count=$((rotated_count + 1))
+            fi
         fi
     done
 
     # 清理旧日志
+    local deleted_count=0
     if [ -d "$archive_dir" ]; then
+        deleted_count=$(find "$archive_dir" -name "*.log" -type f -mtime +"$LOG_RETENTION_DAYS" 2>/dev/null | wc -l | tr -d ' ')
         find "$archive_dir" -name "*.log" -type f -mtime +"$LOG_RETENTION_DAYS" -delete 2>/dev/null
-        local deleted_count=$(find "$archive_dir" -name "*.log" -type f -mtime +"$LOG_RETENTION_DAYS" 2>/dev/null | wc -l)
-        log "清理了 $deleted_count 个过期日志"
     fi
 
     # 记录轮转时间
     echo "$today" > "$LAST_ROTATE_FILE"
-    log "日志轮转完成"
+
+    # 记录日志（此时已经是新文件）
+    log "日志轮转完成: 归档 $rotated_count 个文件, 清理 $deleted_count 个过期文件"
 }
 
 # 执行 compact
