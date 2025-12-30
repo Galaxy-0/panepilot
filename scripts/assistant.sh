@@ -227,28 +227,46 @@ watch_output() {
 
     echo "👁️ 监控会话输出 (显示最后 $lines 行，每 ${interval}s 刷新)"
     echo "   按 Ctrl+C 退出"
-    echo ""
+    sleep 1
 
-    # 捕获 Ctrl+C 优雅退出
-    trap 'echo ""; echo "监控已停止"; exit 0' INT
+    # 捕获 Ctrl+C 优雅退出，恢复光标显示
+    trap 'tput cnorm; echo ""; echo "监控已停止"; exit 0' INT
+
+    # 隐藏光标减少闪烁
+    tput civis 2>/dev/null
+
+    # 只在开始时清屏一次
+    clear
 
     while true; do
-        clear
-        echo "═══════════════════════════════════════════════════════════════════"
-        echo " Claude Crew Watch - $(date '+%Y-%m-%d %H:%M:%S') | 最后 $lines 行"
-        echo "═══════════════════════════════════════════════════════════════════"
-        echo ""
-
-        # 捕获并显示 tmux 面板内容
+        # 先捕获内容到变量
+        local content=""
         if tmux has-session -t "$SESSION" 2>/dev/null; then
-            tmux capture-pane -t "$SESSION" -p -S -"$lines" 2>/dev/null || echo "(无法捕获输出)"
+            content=$(tmux capture-pane -t "$SESSION" -p -S -"$lines" 2>/dev/null)
         else
+            tput cnorm
             echo "⚠️ 会话已断开"
             break
         fi
 
+        # 移动光标到左上角（不清屏，避免闪烁）
+        tput cup 0 0
+
+        # 输出标题和内容
+        echo "═══════════════════════════════════════════════════════════════════"
+        printf " Claude Crew Watch - %s | 最后 %s 行\n" "$(date '+%Y-%m-%d %H:%M:%S')" "$lines"
+        echo "═══════════════════════════════════════════════════════════════════"
+        echo ""
+        echo "$content"
+
+        # 清除从当前光标到屏幕底部的内容（处理内容变短的情况）
+        tput ed
+
         sleep "$interval"
     done
+
+    # 恢复光标显示
+    tput cnorm 2>/dev/null
 }
 
 # 发送任务给助手（不进入会话）
