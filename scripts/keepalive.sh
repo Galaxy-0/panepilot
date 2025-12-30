@@ -179,6 +179,52 @@ do_compact() {
     sleep 10  # 等待 compact 完成
 }
 
+# ========== 会话输出捕获 ==========
+SESSION_LOG_DIR="$LOG_DIR/sessions"
+LAST_CAPTURE_FILE="$WORK_DIR/.state/last-capture"
+CAPTURE_INTERVAL=3600  # 每小时捕获一次
+
+# 检查是否需要捕获会话输出
+need_capture() {
+    if [ ! -f "$LAST_CAPTURE_FILE" ]; then
+        return 0
+    fi
+
+    local last=$(cat "$LAST_CAPTURE_FILE")
+    local now=$(date +%s)
+    local diff=$((now - last))
+
+    [ $diff -gt $CAPTURE_INTERVAL ]
+}
+
+# 捕获会话输出到日志文件
+do_capture() {
+    if ! check_alive; then
+        return 1
+    fi
+
+    mkdir -p "$SESSION_LOG_DIR" 2>/dev/null
+
+    local timestamp=$(date +%Y%m%d-%H%M%S)
+    local capture_file="$SESSION_LOG_DIR/session-${timestamp}.log"
+
+    # 捕获完整会话历史（-S - 表示从最开始）
+    if tmux capture-pane -t "$SESSION" -p -S - > "$capture_file" 2>/dev/null; then
+        local lines=$(wc -l < "$capture_file" | tr -d ' ')
+        log "会话输出已捕获: $capture_file ($lines 行)"
+        date +%s > "$LAST_CAPTURE_FILE"
+
+        # 清理旧的会话日志（保留最近 24 个，约 1 天）
+        local old_files=$(ls -1t "$SESSION_LOG_DIR"/session-*.log 2>/dev/null | tail -n +25)
+        if [ -n "$old_files" ]; then
+            echo "$old_files" | xargs rm -f 2>/dev/null
+            log "清理旧会话日志"
+        fi
+    else
+        log "⚠️ 会话输出捕获失败"
+    fi
+}
+
 # ========== 主逻辑 ==========
 
 log "========== 保活检查 =========="
@@ -202,6 +248,11 @@ if check_alive; then
             sleep 5
             $ASSISTANT send "会话因心跳检测失败重启。请先读取 .crew/state.md 恢复状态。"
         fi
+    fi
+
+    # 会话输出捕获（每小时一次）
+    if need_capture; then
+        do_capture
     fi
 
     # 检查是否需要 compact（心跳正常才执行）
