@@ -12,7 +12,9 @@ SESSION_NAME="research-assistant"
 WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
 LOG_DIR="$WORK_DIR/logs"
 LAST_COMPACT_FILE="$WORK_DIR/.state/last-compact"
+LAST_ROTATE_FILE="$WORK_DIR/.state/last-rotate"
 COMPACT_INTERVAL=21600  # 6 小时
+LOG_RETENTION_DAYS=7
 
 # ========== 加载配置 ==========
 if [ -f "$CONFIG_FILE" ]; then
@@ -25,6 +27,7 @@ LOG_FILE="$LOG_DIR/keepalive.log"
 # 确保目录存在
 mkdir -p "$LOG_DIR" 2>/dev/null
 mkdir -p "$(dirname "$LAST_COMPACT_FILE")" 2>/dev/null
+mkdir -p "$(dirname "$LAST_ROTATE_FILE")" 2>/dev/null
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -48,6 +51,55 @@ need_compact() {
     [ $diff -gt $COMPACT_INTERVAL ]
 }
 
+# ========== 日志轮转 ==========
+
+# 检查是否需要日志轮转（每天一次）
+need_rotate() {
+    if [ ! -f "$LAST_ROTATE_FILE" ]; then
+        return 0  # 从未轮转，需要
+    fi
+
+    local last_date=$(cat "$LAST_ROTATE_FILE")
+    local today=$(date +%Y-%m-%d)
+
+    [ "$last_date" != "$today" ]
+}
+
+# 执行日志轮转
+do_rotate() {
+    local today=$(date +%Y-%m-%d)
+    local archive_dir="$LOG_DIR/archive"
+
+    mkdir -p "$archive_dir" 2>/dev/null
+
+    log "开始日志轮转"
+
+    # 轮转各个日志文件
+    for log_file in "$LOG_DIR"/*.log; do
+        [ -f "$log_file" ] || continue
+
+        local basename=$(basename "$log_file" .log)
+        local archive_file="$archive_dir/${basename}-${today}.log"
+
+        # 如果今天的归档文件不存在，则复制当前日志
+        if [ ! -f "$archive_file" ]; then
+            cp "$log_file" "$archive_file" 2>/dev/null && \
+            : > "$log_file"  # 清空原文件
+        fi
+    done
+
+    # 清理旧日志
+    if [ -d "$archive_dir" ]; then
+        find "$archive_dir" -name "*.log" -type f -mtime +"$LOG_RETENTION_DAYS" -delete 2>/dev/null
+        local deleted_count=$(find "$archive_dir" -name "*.log" -type f -mtime +"$LOG_RETENTION_DAYS" 2>/dev/null | wc -l)
+        log "清理了 $deleted_count 个过期日志"
+    fi
+
+    # 记录轮转时间
+    echo "$today" > "$LAST_ROTATE_FILE"
+    log "日志轮转完成"
+}
+
 # 执行 compact
 do_compact() {
     log "执行 /compact 压缩上下文"
@@ -61,9 +113,16 @@ do_compact() {
     sleep 10  # 等待 compact 完成
 }
 
-# 主逻辑
+# ========== 主逻辑 ==========
+
 log "========== 保活检查 =========="
 
+# 日志轮转（每天一次）
+if need_rotate; then
+    do_rotate
+fi
+
+# 会话检查
 if check_alive; then
     log "✅ 会话存活"
 
