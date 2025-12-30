@@ -303,6 +303,79 @@ send() {
     log "发送任务: $message"
 }
 
+# 发送任务并等待响应
+SEND_WAIT_TIMEOUT=120  # 默认等待超时（秒）
+
+send_wait() {
+    local timeout="${1:-$SEND_WAIT_TIMEOUT}"
+    shift
+    local message="$*"
+
+    if [ -z "$message" ]; then
+        echo "用法: $0 send-wait [超时秒数] <任务内容>"
+        echo "示例: $0 send-wait 60 '请完成后回复 DONE'"
+        return 1
+    fi
+
+    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+        echo "⚠️ 助手未运行，先启动..."
+        start || error "无法启动助手"
+        sleep 3
+    fi
+
+    # 记录发送前的输出哈希
+    local hash_before=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -30 | md5sum 2>/dev/null | cut -d' ' -f1)
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        hash_before=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -30 | md5)
+    fi
+
+    # 发送消息
+    tmux send-keys -t "$SESSION" -l -- "$message"
+    tmux send-keys -t "$SESSION" C-m
+
+    echo "📤 已发送，等待响应 (最多 ${timeout}s)..."
+    log "发送任务(wait): $message"
+
+    # 等待响应
+    local waited=0
+    local check_interval=3
+
+    while [ $waited -lt $timeout ]; do
+        sleep $check_interval
+        waited=$((waited + check_interval))
+
+        # 获取当前输出哈希
+        local hash_now
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            hash_now=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -30 | md5)
+        else
+            hash_now=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -30 | md5sum | cut -d' ' -f1)
+        fi
+
+        # 如果输出变化了，检查是否有完成标记
+        if [ "$hash_now" != "$hash_before" ]; then
+            local recent_output=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -10)
+
+            # 检查常见的完成标记
+            if echo "$recent_output" | grep -qiE "(DONE|OK|完成|SAVED|PONG|已完成|执行完毕)"; then
+                echo "✅ 收到响应 (${waited}s)"
+                log "任务响应成功: ${waited}s"
+                return 0
+            fi
+
+            # 更新哈希，继续等待
+            hash_before="$hash_now"
+        fi
+
+        printf "   [%3d/%ds]\r" $waited $timeout
+    done
+
+    echo ""
+    echo "⏱️ 等待超时 (${timeout}s)"
+    log "任务响应超时: $message"
+    return 1
+}
+
 # 发送文件中的任务
 send-file() {
     local file="$1"
@@ -428,6 +501,7 @@ help() {
   status      查看助手状态
   watch       实时监控助手输出（只读）
   send <msg>  发送任务给助手（不进入会话）
+  send-wait   发送任务并等待响应
   send-file   从文件发送任务
   queue <msg> 添加任务到队列（稍后执行）
   queue-list  查看队列中的任务
@@ -442,6 +516,7 @@ help() {
   $0 watch 50                     # 监控最后50行
   $0 send "分析今天的论文"          # 发送任务
   $0 send-file ~/tasks/today.md   # 从文件发送
+  $0 send-wait 60 "请完成后回复 OK" # 发送并等待响应
   $0 queue "明天处理这个任务"       # 添加到队列
 
 快捷键（在 tmux 会话内）:
@@ -460,6 +535,7 @@ case "$1" in
     status)      status ;;
     watch)       watch_output "$2" "$3" ;;
     send)        shift; send "$@" ;;
+    send-wait)   shift; send_wait "$@" ;;
     send-file)   send-file "$2" ;;
     queue)       shift; queue_add "$@" ;;
     queue-list)  queue_list ;;
