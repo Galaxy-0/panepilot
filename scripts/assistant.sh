@@ -260,10 +260,20 @@ start() {
         local state_mtime_before=$(get_mtime "$STATE_FILE")
 
         # 发送恢复指令，要求确认（使用相对路径）
+        # 注意：使用唯一的确认标记 RECOVERY_OK 避免匹配到指令本身
         local relative_state_file=".crew/sessions/$CURRENT_SESSION/state.md"
-        tmux send-keys -t "$SESSION" -l -- "请读取 $relative_state_file 了解之前的上下文。恢复成功后，更新状态文件并回复 RECOVERED"
+        tmux send-keys -t "$SESSION" -l -- "请读取 $relative_state_file 了解之前的上下文。恢复后更新状态文件并回复 RECOVERY_OK"
         tmux send-keys -t "$SESSION" C-m
         log "已发送状态恢复指令"
+
+        # 记录发送后的初始输出哈希（用于检测变化）
+        sleep 2
+        local initial_hash
+        if [[ "$OSTYPE" == "darwin"* ]]; then
+            initial_hash=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -20 | md5)
+        else
+            initial_hash=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -20 | md5sum | cut -d' ' -f1)
+        fi
 
         # 等待恢复确认
         echo "   等待恢复确认 (最多 ${RECOVERY_TIMEOUT}s)..."
@@ -275,13 +285,26 @@ start() {
             sleep 5
             waited=$((waited + 5))
 
-            # 检查输出中是否有 RECOVERED
-            local recent_output=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -15)
-            if echo "$recent_output" | grep -qi "RECOVERED\|已恢复\|恢复成功\|恢复完成"; then
-                echo "   ✅ 恢复确认成功 (${waited}s)"
-                log "恢复确认成功: ${waited}s"
-                confirmed=1
-                break
+            # 先检查输出是否有变化
+            local current_hash
+            if [[ "$OSTYPE" == "darwin"* ]]; then
+                current_hash=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -20 | md5)
+            else
+                current_hash=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -20 | md5sum | cut -d' ' -f1)
+            fi
+
+            # 只有输出变化后才检查关键词（避免匹配自己的指令）
+            if [ "$current_hash" != "$initial_hash" ]; then
+                local recent_output=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -10)
+                # 使用唯一标记 RECOVERY_OK，避免误匹配
+                if echo "$recent_output" | grep -qi "RECOVERY_OK\|已恢复\|恢复完成"; then
+                    echo "   ✅ 恢复确认成功 (${waited}s)"
+                    log "恢复确认成功: ${waited}s"
+                    confirmed=1
+                    break
+                fi
+                # 更新哈希继续监听
+                initial_hash="$current_hash"
             fi
 
             # 检查状态文件是否更新
