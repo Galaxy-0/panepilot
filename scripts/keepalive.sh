@@ -305,9 +305,8 @@ if check_alive; then
             log "❌ 心跳检测失败，可能卡住，尝试重启"
             $ASSISTANT -s "$CURRENT_SESSION" stop-force
             sleep 2
+            # start 会自动发送恢复消息并等待确认
             $ASSISTANT -s "$CURRENT_SESSION" start
-            sleep 5
-            $ASSISTANT -s "$CURRENT_SESSION" send "会话因心跳检测失败重启。请先读取 $STATE_FILE 恢复状态。"
         fi
     fi
 
@@ -323,11 +322,8 @@ if check_alive; then
     fi
 else
     log "❌ 会话已断开，重新启动"
+    # start 会自动发送恢复消息并等待确认
     $ASSISTANT -s "$CURRENT_SESSION" start
-    sleep 5
-
-    # 发送恢复消息，引导读取状态文件
-    $ASSISTANT -s "$CURRENT_SESSION" send "会话刚重启。请先读取 $STATE_FILE 恢复之前的工作状态，然后继续未完成的任务。"
 fi
 
 log "========== 检查完成 =========="

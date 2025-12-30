@@ -19,6 +19,7 @@ BASE_STATE_DIR="$WORK_DIR/.crew"
 MAX_STATE_BACKUPS=20
 QUEUE_DIR="$WORK_DIR/tasks/queue"
 GRACEFUL_TIMEOUT=30
+RECOVERY_TIMEOUT=60
 DEBUG=0
 
 # 当前操作的会话名（可通过 -s 参数指定）
@@ -250,13 +251,55 @@ start() {
     echo "✅ 助手已启动"
     log "助手启动成功"
 
-    # 如果存在状态文件，自动发送恢复消息
+    # 如果存在状态文件，自动发送恢复消息并确认
     if [ -f "$STATE_FILE" ]; then
         echo "📂 检测到状态文件，发送恢复指令..."
         sleep 3  # 等待 Claude 完全初始化
-        tmux send-keys -t "$SESSION" -l -- "请读取 .crew/state.md 了解之前的上下文，然后告诉我你恢复了什么状态。"
+
+        # 记录恢复前的状态文件修改时间
+        local state_mtime_before=$(get_mtime "$STATE_FILE")
+
+        # 发送恢复指令，要求确认（使用相对路径）
+        local relative_state_file=".crew/sessions/$CURRENT_SESSION/state.md"
+        tmux send-keys -t "$SESSION" -l -- "请读取 $relative_state_file 了解之前的上下文。恢复成功后，更新状态文件并回复 RECOVERED"
         tmux send-keys -t "$SESSION" C-m
         log "已发送状态恢复指令"
+
+        # 等待恢复确认
+        echo "   等待恢复确认 (最多 ${RECOVERY_TIMEOUT}s)..."
+        local recovery_timeout=$RECOVERY_TIMEOUT
+        local waited=0
+        local confirmed=0
+
+        while [ $waited -lt $recovery_timeout ]; do
+            sleep 5
+            waited=$((waited + 5))
+
+            # 检查输出中是否有 RECOVERED
+            local recent_output=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -15)
+            if echo "$recent_output" | grep -qi "RECOVERED\|已恢复\|恢复成功\|恢复完成"; then
+                echo "   ✅ 恢复确认成功 (${waited}s)"
+                log "恢复确认成功: ${waited}s"
+                confirmed=1
+                break
+            fi
+
+            # 检查状态文件是否更新
+            local state_mtime_now=$(get_mtime "$STATE_FILE")
+            if [ "$state_mtime_now" -gt "$state_mtime_before" ]; then
+                echo "   ✅ 状态文件已更新，恢复成功 (${waited}s)"
+                log "恢复确认成功(状态文件更新): ${waited}s"
+                confirmed=1
+                break
+            fi
+
+            printf "   [%2d/%ds]\r" $waited $recovery_timeout
+        done
+
+        if [ $confirmed -eq 0 ]; then
+            echo "   ⚠️ 恢复确认超时，请手动检查"
+            log "恢复确认超时"
+        fi
     fi
 
     echo "   使用 '$0 attach' 进入会话"
