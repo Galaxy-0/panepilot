@@ -5,6 +5,7 @@ logs/
 # State (runtime data)
 .state/
 .crew/
+tasks/queue/
 
 # OS files
 .DS_Store

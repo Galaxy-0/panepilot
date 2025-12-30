@@ -16,6 +16,7 @@ WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
 LOG_DIR="$WORK_DIR/logs"
 STATE_DIR="$WORK_DIR/.crew"
 STATE_FILE="$STATE_DIR/state.md"
+QUEUE_DIR="$WORK_DIR/tasks/queue"
 GRACEFUL_TIMEOUT=30
 DEBUG=0
 
@@ -328,6 +329,90 @@ send-file() {
     send "$content"
 }
 
+# ========== 任务队列 ==========
+
+# 添加任务到队列
+queue_add() {
+    local task="$*"
+    if [ -z "$task" ]; then
+        echo "用法: $0 queue <任务内容>"
+        return 1
+    fi
+
+    mkdir -p "$QUEUE_DIR" 2>/dev/null
+
+    # 使用时间戳作为文件名，保证顺序
+    local timestamp=$(date +%s%N)
+    local task_file="$QUEUE_DIR/${timestamp}.task"
+
+    echo "$task" > "$task_file"
+    echo "📥 任务已加入队列: $task_file"
+    log "任务入队: $task"
+}
+
+# 列出队列中的任务
+queue_list() {
+    mkdir -p "$QUEUE_DIR" 2>/dev/null
+
+    local count=$(find "$QUEUE_DIR" -name "*.task" 2>/dev/null | wc -l | tr -d ' ')
+
+    if [ "$count" -eq 0 ]; then
+        echo "📭 队列为空"
+        return 0
+    fi
+
+    echo "📋 待处理任务 ($count 个):"
+    echo ""
+
+    local i=1
+    for task_file in $(ls -1 "$QUEUE_DIR"/*.task 2>/dev/null | sort); do
+        local preview=$(head -c 60 "$task_file")
+        printf "  %d. %s...\n" "$i" "$preview"
+        i=$((i + 1))
+    done
+}
+
+# 获取并处理下一个任务
+queue_next() {
+    mkdir -p "$QUEUE_DIR" 2>/dev/null
+
+    # 获取最早的任务文件
+    local next_task=$(ls -1 "$QUEUE_DIR"/*.task 2>/dev/null | sort | head -1)
+
+    if [ -z "$next_task" ] || [ ! -f "$next_task" ]; then
+        echo "📭 队列为空"
+        return 1
+    fi
+
+    local content=$(cat "$next_task")
+
+    # 发送任务
+    send "$content"
+
+    # 移动到已处理目录
+    local done_dir="$QUEUE_DIR/done"
+    mkdir -p "$done_dir" 2>/dev/null
+    mv "$next_task" "$done_dir/" 2>/dev/null
+
+    log "从队列发送任务: $(basename "$next_task")"
+}
+
+# 清空队列
+queue_clear() {
+    mkdir -p "$QUEUE_DIR" 2>/dev/null
+
+    local count=$(find "$QUEUE_DIR" -name "*.task" 2>/dev/null | wc -l | tr -d ' ')
+
+    if [ "$count" -eq 0 ]; then
+        echo "📭 队列已经是空的"
+        return 0
+    fi
+
+    rm -f "$QUEUE_DIR"/*.task 2>/dev/null
+    echo "🗑️ 已清空 $count 个任务"
+    log "清空队列: $count 个任务"
+}
+
 # 帮助信息
 help() {
     cat << EOF
@@ -344,6 +429,10 @@ help() {
   watch       实时监控助手输出（只读）
   send <msg>  发送任务给助手（不进入会话）
   send-file   从文件发送任务
+  queue <msg> 添加任务到队列（稍后执行）
+  queue-list  查看队列中的任务
+  queue-next  执行队列中下一个任务
+  queue-clear 清空任务队列
   help        显示此帮助
 
 示例:
@@ -353,6 +442,7 @@ help() {
   $0 watch 50                     # 监控最后50行
   $0 send "分析今天的论文"          # 发送任务
   $0 send-file ~/tasks/today.md   # 从文件发送
+  $0 queue "明天处理这个任务"       # 添加到队列
 
 快捷键（在 tmux 会话内）:
   Ctrl+b, d   分离会话（后台运行）
@@ -363,14 +453,18 @@ EOF
 
 # 主入口
 case "$1" in
-    start)      start ;;
-    stop)       stop ;;
-    stop-force) stop-force ;;
-    attach)     attach ;;
-    status)     status ;;
-    watch)      watch_output "$2" "$3" ;;
-    send)       shift; send "$@" ;;
-    send-file)  send-file "$2" ;;
+    start)       start ;;
+    stop)        stop ;;
+    stop-force)  stop-force ;;
+    attach)      attach ;;
+    status)      status ;;
+    watch)       watch_output "$2" "$3" ;;
+    send)        shift; send "$@" ;;
+    send-file)   send-file "$2" ;;
+    queue)       shift; queue_add "$@" ;;
+    queue-list)  queue_list ;;
+    queue-next)  queue_next ;;
+    queue-clear) queue_clear ;;
     help|--help|-h) help ;;
     *)
         if [ -z "$1" ]; then
