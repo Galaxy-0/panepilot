@@ -70,13 +70,23 @@ start() {
 
     # 等待并验证会话创建成功
     sleep 2
-    if tmux has-session -t "$SESSION" 2>/dev/null; then
-        echo "✅ 助手已启动"
-        echo "   使用 '$0 attach' 进入会话"
-        log "助手启动成功"
-    else
+    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
         error "会话创建失败，请检查 tmux 和 claude 命令"
     fi
+
+    echo "✅ 助手已启动"
+    log "助手启动成功"
+
+    # 如果存在状态文件，自动发送恢复消息
+    if [ -f "$STATE_FILE" ]; then
+        echo "📂 检测到状态文件，发送恢复指令..."
+        sleep 3  # 等待 Claude 完全初始化
+        tmux send-keys -t "$SESSION" -l -- "请读取 .crew/state.md 了解之前的上下文，然后告诉我你恢复了什么状态。"
+        tmux send-keys -t "$SESSION" C-m
+        log "已发送状态恢复指令"
+    fi
+
+    echo "   使用 '$0 attach' 进入会话"
 }
 
 # 停止助手（优雅关闭）
