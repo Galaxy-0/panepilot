@@ -2,28 +2,80 @@
 # research-assistant.sh - 研究助手管理脚本
 # 管理一个持久化的 Claude Code 交互会话
 
+set -o pipefail  # 管道中的错误也会被捕获
+
 SESSION="research-assistant"
 WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
-LOG_FILE="$HOME/Project/GalaxyAI/claude-crew/logs/assistant.log"
+LOG_DIR="$WORK_DIR/logs"
+LOG_FILE="$LOG_DIR/assistant.log"
 STATE_FILE="$WORK_DIR/.crew/state.md"
 GRACEFUL_TIMEOUT=30  # 优雅关闭等待时间（秒）
 
+# 错误处理函数
+error() {
+    echo "❌ 错误: $1" >&2
+    log "ERROR: $1"
+    exit "${2:-1}"
+}
+
+warn() {
+    echo "⚠️ 警告: $1" >&2
+    log "WARN: $1"
+}
+
+# 日志函数（确保目录存在）
 log() {
+    mkdir -p "$LOG_DIR" 2>/dev/null
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
+}
+
+# 检查依赖
+check_deps() {
+    if ! command -v tmux &>/dev/null; then
+        error "未找到 tmux，请先安装: brew install tmux"
+    fi
+    if ! command -v claude &>/dev/null; then
+        error "未找到 claude 命令，请确保 Claude Code 已安装并在 PATH 中"
+    fi
+}
+
+# 确保工作目录存在
+ensure_dirs() {
+    mkdir -p "$LOG_DIR" 2>/dev/null || warn "无法创建日志目录: $LOG_DIR"
+    mkdir -p "$WORK_DIR/.crew" 2>/dev/null || warn "无法创建状态目录: $WORK_DIR/.crew"
 }
 
 # 启动助手（如果没有运行）
 start() {
+    check_deps
+    ensure_dirs
+
     if tmux has-session -t "$SESSION" 2>/dev/null; then
         echo "✅ 助手已在运行"
         echo "   使用 '$0 attach' 进入会话"
-    else
-        echo "🚀 启动研究助手..."
-        tmux new-session -d -s "$SESSION" -c "$WORK_DIR" "claude"
-        sleep 2
+        return 0
+    fi
+
+    echo "🚀 启动研究助手..."
+
+    # 检查工作目录
+    if [ ! -d "$WORK_DIR" ]; then
+        error "工作目录不存在: $WORK_DIR"
+    fi
+
+    # 创建 tmux 会话
+    if ! tmux new-session -d -s "$SESSION" -c "$WORK_DIR" "claude" 2>&1; then
+        error "无法创建 tmux 会话"
+    fi
+
+    # 等待并验证会话创建成功
+    sleep 2
+    if tmux has-session -t "$SESSION" 2>/dev/null; then
         echo "✅ 助手已启动"
         echo "   使用 '$0 attach' 进入会话"
-        log "助手启动"
+        log "助手启动成功"
+    else
+        error "会话创建失败，请检查 tmux 和 claude 命令"
     fi
 }
 
@@ -92,10 +144,13 @@ stop-force() {
 
 # 接入会话
 attach() {
-    if tmux has-session -t "$SESSION" 2>/dev/null; then
-        tmux attach -t "$SESSION"
-    else
+    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
         echo "❌ 助手未运行，先使用 '$0 start' 启动"
+        return 1
+    fi
+
+    if ! tmux attach -t "$SESSION"; then
+        error "无法接入会话"
     fi
 }
 
@@ -114,21 +169,32 @@ status() {
 # 发送任务给助手（不进入会话）
 send() {
     if ! tmux has-session -t "$SESSION" 2>/dev/null; then
-        echo "❌ 助手未运行，先启动..."
-        start
+        echo "⚠️ 助手未运行，先启动..."
+        start || error "无法启动助手"
         sleep 3
     fi
 
     local message="$*"
     if [ -z "$message" ]; then
         echo "用法: $0 send <任务内容>"
-        exit 1
+        return 1
+    fi
+
+    # 再次确认会话存在
+    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+        error "会话不存在，发送失败"
     fi
 
     # 发送消息到 Claude
     # 注意：Enter 发的是 \n（换行），C-m 才是 \r（回车/提交）
-    tmux send-keys -t "$SESSION" -l -- "$message"
-    tmux send-keys -t "$SESSION" C-m
+    if ! tmux send-keys -t "$SESSION" -l -- "$message" 2>&1; then
+        error "发送消息失败"
+    fi
+
+    if ! tmux send-keys -t "$SESSION" C-m 2>&1; then
+        warn "发送回车失败，消息可能未提交"
+    fi
+
     echo "📤 已发送任务: $message"
     log "发送任务: $message"
 }
@@ -136,12 +202,26 @@ send() {
 # 发送文件中的任务
 send-file() {
     local file="$1"
-    if [ ! -f "$file" ]; then
-        echo "❌ 文件不存在: $file"
-        exit 1
+    if [ -z "$file" ]; then
+        echo "用法: $0 send-file <文件路径>"
+        return 1
     fi
 
-    local content=$(cat "$file")
+    if [ ! -f "$file" ]; then
+        error "文件不存在: $file"
+    fi
+
+    if [ ! -r "$file" ]; then
+        error "文件不可读: $file"
+    fi
+
+    local content
+    content=$(cat "$file") || error "读取文件失败: $file"
+
+    if [ -z "$content" ]; then
+        warn "文件内容为空: $file"
+    fi
+
     send "$content"
 }
 
