@@ -26,8 +26,7 @@ LOG_FILE="$LOG_DIR/keepalive.log"
 
 # 确保目录存在
 mkdir -p "$LOG_DIR" 2>/dev/null
-mkdir -p "$(dirname "$LAST_COMPACT_FILE")" 2>/dev/null
-mkdir -p "$(dirname "$LAST_ROTATE_FILE")" 2>/dev/null
+mkdir -p "$WORK_DIR/.state" 2>/dev/null
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -36,6 +35,68 @@ log() {
 # 检查会话是否存活
 check_alive() {
     tmux has-session -t "$SESSION" 2>/dev/null
+}
+
+# ========== 心跳检测 ==========
+HEARTBEAT_TIMEOUT=60  # 等待心跳响应的超时时间（秒）
+LAST_HEARTBEAT_FILE="$WORK_DIR/.state/last-heartbeat"
+
+# 获取会话最新输出的哈希值（跨平台）
+get_pane_hash() {
+    local content=$(tmux capture-pane -t "$SESSION" -p 2>/dev/null | tail -20)
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        echo "$content" | md5
+    else
+        echo "$content" | md5sum | cut -d' ' -f1
+    fi
+}
+
+# 心跳检测：发送简单消息，检查是否有响应
+check_heartbeat() {
+    if ! check_alive; then
+        return 1  # 会话不存在
+    fi
+
+    log "执行心跳检测..."
+
+    # 记录当前输出哈希
+    local hash_before=$(get_pane_hash)
+
+    # 发送心跳消息
+    tmux send-keys -t "$SESSION" -l -- "心跳检测：请回复 PONG"
+    tmux send-keys -t "$SESSION" C-m
+
+    # 等待响应
+    local waited=0
+    while [ $waited -lt $HEARTBEAT_TIMEOUT ]; do
+        sleep 5
+        waited=$((waited + 5))
+
+        local hash_now=$(get_pane_hash)
+        if [ "$hash_now" != "$hash_before" ]; then
+            log "✅ 心跳响应正常 (${waited}s)"
+            date +%s > "$LAST_HEARTBEAT_FILE"
+            return 0
+        fi
+    done
+
+    log "⚠️ 心跳超时 (${HEARTBEAT_TIMEOUT}s 无响应)"
+    return 2  # 超时
+}
+
+# 检查是否需要心跳检测（每次运行都检测）
+need_heartbeat() {
+    # 如果上次心跳超过 1 小时，需要重新检测
+    if [ ! -f "$LAST_HEARTBEAT_FILE" ]; then
+        return 0
+    fi
+
+    local last=$(cat "$LAST_HEARTBEAT_FILE")
+    local now=$(date +%s)
+    local diff=$((now - last))
+    local one_hour=3600
+
+    [ $diff -gt $one_hour ]
 }
 
 # 检查上次 compact 时间
@@ -131,7 +192,19 @@ fi
 if check_alive; then
     log "✅ 会话存活"
 
-    # 检查是否需要 compact
+    # 心跳检测（每小时一次）
+    if need_heartbeat; then
+        if ! check_heartbeat; then
+            log "❌ 心跳检测失败，可能卡住，尝试重启"
+            $ASSISTANT stop-force
+            sleep 2
+            $ASSISTANT start
+            sleep 5
+            $ASSISTANT send "会话因心跳检测失败重启。请先读取 .crew/state.md 恢复状态。"
+        fi
+    fi
+
+    # 检查是否需要 compact（心跳正常才执行）
     if need_compact; then
         log "⚠️ 上下文可能过大，执行 compact"
         do_compact
