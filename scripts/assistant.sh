@@ -5,6 +5,8 @@
 SESSION="research-assistant"
 WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
 LOG_FILE="$HOME/Project/GalaxyAI/claude-crew/logs/assistant.log"
+STATE_FILE="$WORK_DIR/.crew/state.md"
+GRACEFUL_TIMEOUT=30  # 优雅关闭等待时间（秒）
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -25,12 +27,64 @@ start() {
     fi
 }
 
-# 停止助手
+# 停止助手（优雅关闭）
 stop() {
+    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+        echo "助手未运行"
+        return 0
+    fi
+
+    echo "🛑 正在优雅关闭助手..."
+    log "开始优雅关闭"
+
+    # 记录关闭前状态文件的修改时间
+    local state_mtime_before=0
+    if [ -f "$STATE_FILE" ]; then
+        state_mtime_before=$(stat -f %m "$STATE_FILE" 2>/dev/null || echo 0)
+    fi
+
+    # 发送保存状态请求
+    tmux send-keys -t "$SESSION" -l -- "请立即保存状态到 .crew/state.md，我即将关闭会话。保存完成后回复 SAVED"
+    tmux send-keys -t "$SESSION" C-m
+
+    # 等待状态文件更新或超时
+    echo "   等待状态保存 (最多 ${GRACEFUL_TIMEOUT}s)..."
+    local waited=0
+    while [ $waited -lt $GRACEFUL_TIMEOUT ]; do
+        sleep 2
+        waited=$((waited + 2))
+
+        # 检查状态文件是否更新
+        if [ -f "$STATE_FILE" ]; then
+            local state_mtime_now=$(stat -f %m "$STATE_FILE" 2>/dev/null || echo 0)
+            if [ "$state_mtime_now" -gt "$state_mtime_before" ]; then
+                echo "   ✅ 状态已保存"
+                log "状态文件已更新"
+                break
+            fi
+        fi
+
+        # 显示进度
+        printf "   [%2d/%ds]\r" $waited $GRACEFUL_TIMEOUT
+    done
+
+    if [ $waited -ge $GRACEFUL_TIMEOUT ]; then
+        echo "   ⚠️ 等待超时，强制关闭"
+        log "优雅关闭超时"
+    fi
+
+    # 关闭会话
+    tmux kill-session -t "$SESSION"
+    echo "⏹️ 助手已停止"
+    log "助手停止"
+}
+
+# 强制停止助手（不等待状态保存）
+stop-force() {
     if tmux has-session -t "$SESSION" 2>/dev/null; then
         tmux kill-session -t "$SESSION"
-        echo "⏹️ 助手已停止"
-        log "助手停止"
+        echo "⏹️ 助手已强制停止"
+        log "助手强制停止"
     else
         echo "助手未运行"
     fi
@@ -100,7 +154,8 @@ help() {
 
 命令:
   start       启动助手（在 tmux 中运行 Claude Code）
-  stop        停止助手
+  stop        优雅停止助手（等待状态保存）
+  stop-force  强制停止助手（不等待）
   attach      进入助手会话（交互对话）
   status      查看助手状态
   send <msg>  发送任务给助手（不进入会话）
@@ -122,12 +177,13 @@ EOF
 
 # 主入口
 case "$1" in
-    start)   start ;;
-    stop)    stop ;;
-    attach)  attach ;;
-    status)  status ;;
-    send)    shift; send "$@" ;;
-    send-file) send-file "$2" ;;
+    start)      start ;;
+    stop)       stop ;;
+    stop-force) stop-force ;;
+    attach)     attach ;;
+    status)     status ;;
+    send)       shift; send "$@" ;;
+    send-file)  send-file "$2" ;;
     help|--help|-h) help ;;
     *)
         if [ -z "$1" ]; then
