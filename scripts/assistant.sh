@@ -4,12 +4,35 @@
 
 set -o pipefail  # 管道中的错误也会被捕获
 
-SESSION="research-assistant"
+# 获取脚本所在目录
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_FILE="$(dirname "$SCRIPT_DIR")/config/crew.conf"
+
+# ========== 默认配置 ==========
+# 这些值会被 config/crew.conf 覆盖（如果存在）
+
+SESSION_NAME="research-assistant"
 WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
 LOG_DIR="$WORK_DIR/logs"
-LOG_FILE="$LOG_DIR/assistant.log"
-STATE_FILE="$WORK_DIR/.crew/state.md"
-GRACEFUL_TIMEOUT=30  # 优雅关闭等待时间（秒）
+STATE_DIR="$WORK_DIR/.crew"
+STATE_FILE="$STATE_DIR/state.md"
+GRACEFUL_TIMEOUT=30
+DEBUG=0
+
+# ========== 加载配置 ==========
+load_config() {
+    if [ -f "$CONFIG_FILE" ]; then
+        # shellcheck source=/dev/null
+        source "$CONFIG_FILE"
+        [ "$DEBUG" = "1" ] && echo "[DEBUG] 已加载配置: $CONFIG_FILE"
+    fi
+    # 派生变量（在加载配置后计算）
+    LOG_FILE="$LOG_DIR/assistant.log"
+    SESSION="$SESSION_NAME"
+}
+
+# 立即加载配置
+load_config
 
 # 错误处理函数
 error() {

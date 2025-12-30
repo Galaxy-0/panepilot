@@ -2,10 +2,25 @@
 # nightly-task.sh - 夜间定时任务
 # 被 cron 调用，向研究助手发送夜间研究任务
 
-SCRIPT_DIR="$HOME/Project/GalaxyAI/claude-crew/scripts"
+# 获取脚本所在目录
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+CONFIG_FILE="$(dirname "$SCRIPT_DIR")/config/crew.conf"
 ASSISTANT="$SCRIPT_DIR/assistant.sh"
-TASKS_FILE="$HOME/Project/GalaxyAI/claude-crew/tasks/tonight.md"
-LOG_FILE="$HOME/Project/GalaxyAI/claude-crew/logs/nightly.log"
+
+# ========== 默认配置 ==========
+WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
+LOG_DIR="$WORK_DIR/logs"
+TASKS_FILE="$WORK_DIR/tasks/tonight.md"
+
+# ========== 加载配置 ==========
+if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck source=/dev/null
+    source "$CONFIG_FILE"
+fi
+LOG_FILE="$LOG_DIR/nightly.log"
+
+# 确保目录存在
+mkdir -p "$LOG_DIR" 2>/dev/null
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"

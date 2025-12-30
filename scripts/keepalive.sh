@@ -2,11 +2,29 @@
 # assistant-keepalive.sh - 助手保活 & 健康维护
 # 建议每小时运行一次 (cron)
 
-SESSION="research-assistant"
-SCRIPT_DIR="$HOME/Project/GalaxyAI/claude-crew/scripts"
+# 获取脚本所在目录
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG_FILE="$(dirname "$SCRIPT_DIR")/config/crew.conf"
 ASSISTANT="$SCRIPT_DIR/assistant.sh"
-LOG_FILE="$HOME/Project/GalaxyAI/claude-crew/logs/keepalive.log"
-LAST_COMPACT_FILE="$HOME/Project/GalaxyAI/claude-crew/.state/last-compact"
+
+# ========== 默认配置 ==========
+SESSION_NAME="research-assistant"
+WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
+LOG_DIR="$WORK_DIR/logs"
+LAST_COMPACT_FILE="$WORK_DIR/.state/last-compact"
+COMPACT_INTERVAL=21600  # 6 小时
+
+# ========== 加载配置 ==========
+if [ -f "$CONFIG_FILE" ]; then
+    # shellcheck source=/dev/null
+    source "$CONFIG_FILE"
+fi
+SESSION="$SESSION_NAME"
+LOG_FILE="$LOG_DIR/keepalive.log"
+
+# 确保目录存在
+mkdir -p "$LOG_DIR" 2>/dev/null
+mkdir -p "$(dirname "$LAST_COMPACT_FILE")" 2>/dev/null
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -17,7 +35,7 @@ check_alive() {
     tmux has-session -t "$SESSION" 2>/dev/null
 }
 
-# 检查上次 compact 时间（每 6 小时 compact 一次）
+# 检查上次 compact 时间
 need_compact() {
     if [ ! -f "$LAST_COMPACT_FILE" ]; then
         return 0  # 从未 compact，需要
@@ -26,9 +44,8 @@ need_compact() {
     local last=$(cat "$LAST_COMPACT_FILE")
     local now=$(date +%s)
     local diff=$((now - last))
-    local six_hours=$((6 * 60 * 60))
 
-    [ $diff -gt $six_hours ]
+    [ $diff -gt $COMPACT_INTERVAL ]
 }
 
 # 执行 compact
