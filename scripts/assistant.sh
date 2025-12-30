@@ -52,6 +52,22 @@ log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
 }
 
+# 获取文件修改时间（跨平台兼容）
+# macOS: stat -f %m, Linux: stat -c %Y
+get_mtime() {
+    local file="$1"
+    if [ ! -f "$file" ]; then
+        echo 0
+        return
+    fi
+
+    if [[ "$OSTYPE" == "darwin"* ]]; then
+        stat -f %m "$file" 2>/dev/null || echo 0
+    else
+        stat -c %Y "$file" 2>/dev/null || echo 0
+    fi
+}
+
 # 检查依赖
 check_deps() {
     if ! command -v tmux &>/dev/null; then
@@ -125,7 +141,7 @@ stop() {
     # 记录关闭前状态文件的修改时间
     local state_mtime_before=0
     if [ -f "$STATE_FILE" ]; then
-        state_mtime_before=$(stat -f %m "$STATE_FILE" 2>/dev/null || echo 0)
+        state_mtime_before=$(get_mtime "$STATE_FILE")
     fi
 
     # 发送保存状态请求
@@ -141,7 +157,7 @@ stop() {
 
         # 检查状态文件是否更新
         if [ -f "$STATE_FILE" ]; then
-            local state_mtime_now=$(stat -f %m "$STATE_FILE" 2>/dev/null || echo 0)
+            local state_mtime_now=$(get_mtime "$STATE_FILE")
             if [ "$state_mtime_now" -gt "$state_mtime_before" ]; then
                 echo "   ✅ 状态已保存"
                 log "状态文件已更新"
