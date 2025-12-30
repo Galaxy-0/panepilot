@@ -199,6 +199,42 @@ status() {
     fi
 }
 
+# 实时监控会话输出（只读）
+watch_output() {
+    if ! tmux has-session -t "$SESSION" 2>/dev/null; then
+        echo "❌ 助手未运行"
+        return 1
+    fi
+
+    local lines="${1:-30}"  # 默认显示 30 行
+    local interval="${2:-2}"  # 默认 2 秒刷新
+
+    echo "👁️ 监控会话输出 (显示最后 $lines 行，每 ${interval}s 刷新)"
+    echo "   按 Ctrl+C 退出"
+    echo ""
+
+    # 捕获 Ctrl+C 优雅退出
+    trap 'echo ""; echo "监控已停止"; exit 0' INT
+
+    while true; do
+        clear
+        echo "═══════════════════════════════════════════════════════════════════"
+        echo " Claude Crew Watch - $(date '+%Y-%m-%d %H:%M:%S') | 最后 $lines 行"
+        echo "═══════════════════════════════════════════════════════════════════"
+        echo ""
+
+        # 捕获并显示 tmux 面板内容
+        if tmux has-session -t "$SESSION" 2>/dev/null; then
+            tmux capture-pane -t "$SESSION" -p -S -"$lines" 2>/dev/null || echo "(无法捕获输出)"
+        else
+            echo "⚠️ 会话已断开"
+            break
+        fi
+
+        sleep "$interval"
+    done
+}
+
 # 发送任务给助手（不进入会话）
 send() {
     if ! tmux has-session -t "$SESSION" 2>/dev/null; then
@@ -271,6 +307,7 @@ help() {
   stop-force  强制停止助手（不等待）
   attach      进入助手会话（交互对话）
   status      查看助手状态
+  watch       实时监控助手输出（只读）
   send <msg>  发送任务给助手（不进入会话）
   send-file   从文件发送任务
   help        显示此帮助
@@ -278,6 +315,8 @@ help() {
 示例:
   $0 start                        # 启动助手
   $0 attach                       # 进入对话
+  $0 watch                        # 监控输出（默认30行）
+  $0 watch 50                     # 监控最后50行
   $0 send "分析今天的论文"          # 发送任务
   $0 send-file ~/tasks/today.md   # 从文件发送
 
@@ -295,6 +334,7 @@ case "$1" in
     stop-force) stop-force ;;
     attach)     attach ;;
     status)     status ;;
+    watch)      watch_output "$2" "$3" ;;
     send)       shift; send "$@" ;;
     send-file)  send-file "$2" ;;
     help|--help|-h) help ;;
