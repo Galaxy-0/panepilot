@@ -15,6 +15,9 @@ LAST_COMPACT_FILE="$WORK_DIR/.state/last-compact"
 LAST_ROTATE_FILE="$WORK_DIR/.state/last-rotate"
 COMPACT_INTERVAL=21600  # 6 小时
 LOG_RETENTION_DAYS=7
+STATE_FILE="$WORK_DIR/.crew/state.md"
+HISTORY_DIR="$WORK_DIR/.crew/history"
+MAX_STATE_BACKUPS=20
 
 # ========== 加载配置 ==========
 if [ -f "$CONFIG_FILE" ]; then
@@ -166,13 +169,50 @@ do_rotate() {
     log "日志轮转完成: 归档 $rotated_count 个文件, 清理 $deleted_count 个过期文件"
 }
 
+# ========== 状态历史备份 ==========
+
+# 备份当前状态文件
+backup_state() {
+    if [ ! -f "$STATE_FILE" ]; then
+        return 0
+    fi
+
+    mkdir -p "$HISTORY_DIR" 2>/dev/null
+
+    local timestamp=$(date +%Y%m%d-%H%M%S)
+    local backup_file="$HISTORY_DIR/state-${timestamp}.md"
+
+    if cp "$STATE_FILE" "$backup_file" 2>/dev/null; then
+        log "状态已备份: $backup_file"
+
+        # 清理旧备份
+        local backup_count=$(ls -1 "$HISTORY_DIR"/state-*.md 2>/dev/null | wc -l | tr -d ' ')
+        if [ "$backup_count" -gt "$MAX_STATE_BACKUPS" ]; then
+            local to_delete=$((backup_count - MAX_STATE_BACKUPS))
+            local old_files=$(ls -1t "$HISTORY_DIR"/state-*.md 2>/dev/null | tail -n "$to_delete")
+            if [ -n "$old_files" ]; then
+                echo "$old_files" | xargs rm -f 2>/dev/null
+                log "清理 $to_delete 个旧状态备份"
+            fi
+        fi
+    fi
+}
+
 # 执行 compact
 do_compact() {
     log "执行 /compact 压缩上下文"
-    # 先让 Claude 保存状态
+
+    # 先备份当前状态
+    backup_state
+
+    # 让 Claude 保存状态
     tmux send-keys -t "$SESSION" -l -- "请立即更新 .crew/state.md 保存当前状态，然后回复 SAVED"
     tmux send-keys -t "$SESSION" C-m
     sleep 30  # 等待保存完成
+
+    # compact 后再备份一次（保存更新后的状态）
+    backup_state
+
     tmux send-keys -t "$SESSION" -l -- "/compact"
     tmux send-keys -t "$SESSION" C-m
     date +%s > "$LAST_COMPACT_FILE"

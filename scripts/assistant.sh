@@ -16,6 +16,8 @@ WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
 LOG_DIR="$WORK_DIR/logs"
 STATE_DIR="$WORK_DIR/.crew"
 STATE_FILE="$STATE_DIR/state.md"
+HISTORY_DIR="$STATE_DIR/history"
+MAX_STATE_BACKUPS=20
 QUEUE_DIR="$WORK_DIR/tasks/queue"
 GRACEFUL_TIMEOUT=30
 DEBUG=0
@@ -83,6 +85,120 @@ check_deps() {
 ensure_dirs() {
     mkdir -p "$LOG_DIR" 2>/dev/null || warn "无法创建日志目录: $LOG_DIR"
     mkdir -p "$WORK_DIR/.crew" 2>/dev/null || warn "无法创建状态目录: $WORK_DIR/.crew"
+    mkdir -p "$HISTORY_DIR" 2>/dev/null || warn "无法创建历史目录: $HISTORY_DIR"
+}
+
+# ========== 状态历史备份 ==========
+
+# 备份当前状态文件
+backup_state() {
+    if [ ! -f "$STATE_FILE" ]; then
+        [ "$DEBUG" = "1" ] && echo "[DEBUG] 无状态文件，跳过备份"
+        return 0
+    fi
+
+    mkdir -p "$HISTORY_DIR" 2>/dev/null
+
+    local timestamp=$(date +%Y%m%d-%H%M%S)
+    local backup_file="$HISTORY_DIR/state-${timestamp}.md"
+
+    if cp "$STATE_FILE" "$backup_file" 2>/dev/null; then
+        log "状态已备份: $backup_file"
+        [ "$DEBUG" = "1" ] && echo "[DEBUG] 状态已备份: $backup_file"
+
+        # 清理旧备份（保留最近 N 个）
+        cleanup_old_backups
+        return 0
+    else
+        warn "状态备份失败"
+        return 1
+    fi
+}
+
+# 清理旧的状态备份
+cleanup_old_backups() {
+    local backup_count=$(ls -1 "$HISTORY_DIR"/state-*.md 2>/dev/null | wc -l | tr -d ' ')
+
+    if [ "$backup_count" -gt "$MAX_STATE_BACKUPS" ]; then
+        local to_delete=$((backup_count - MAX_STATE_BACKUPS))
+        local old_files=$(ls -1t "$HISTORY_DIR"/state-*.md 2>/dev/null | tail -n "$to_delete")
+
+        if [ -n "$old_files" ]; then
+            echo "$old_files" | xargs rm -f 2>/dev/null
+            log "清理 $to_delete 个旧状态备份"
+            [ "$DEBUG" = "1" ] && echo "[DEBUG] 清理 $to_delete 个旧状态备份"
+        fi
+    fi
+}
+
+# 列出状态备份历史
+list_backups() {
+    mkdir -p "$HISTORY_DIR" 2>/dev/null
+
+    local count=$(ls -1 "$HISTORY_DIR"/state-*.md 2>/dev/null | wc -l | tr -d ' ')
+
+    if [ "$count" -eq 0 ]; then
+        echo "📭 没有状态备份"
+        return 0
+    fi
+
+    echo "📋 状态备份历史 ($count 个):"
+    echo ""
+
+    local i=1
+    for backup in $(ls -1t "$HISTORY_DIR"/state-*.md 2>/dev/null | head -10); do
+        local name=$(basename "$backup" .md)
+        local size=$(wc -c < "$backup" | tr -d ' ')
+        printf "  %2d. %s (%s bytes)\n" "$i" "$name" "$size"
+        i=$((i + 1))
+    done
+
+    if [ "$count" -gt 10 ]; then
+        echo ""
+        echo "  ... 还有 $((count - 10)) 个更早的备份"
+    fi
+}
+
+# 恢复指定的状态备份
+restore_backup() {
+    local backup_name="$1"
+
+    if [ -z "$backup_name" ]; then
+        echo "用法: $0 restore <备份名称>"
+        echo "示例: $0 restore state-20251231-120000"
+        echo ""
+        echo "可用备份:"
+        list_backups
+        return 1
+    fi
+
+    local backup_file="$HISTORY_DIR/${backup_name}.md"
+
+    if [ ! -f "$backup_file" ]; then
+        # 尝试添加 state- 前缀
+        backup_file="$HISTORY_DIR/state-${backup_name}.md"
+    fi
+
+    if [ ! -f "$backup_file" ]; then
+        echo "❌ 找不到备份: $backup_name"
+        echo ""
+        list_backups
+        return 1
+    fi
+
+    # 先备份当前状态
+    if [ -f "$STATE_FILE" ]; then
+        backup_state
+    fi
+
+    # 恢复
+    if cp "$backup_file" "$STATE_FILE" 2>/dev/null; then
+        echo "✅ 已恢复状态: $(basename "$backup_file")"
+        log "恢复状态备份: $(basename "$backup_file")"
+        return 0
+    else
+        error "恢复失败"
+    fi
 }
 
 # 启动助手（如果没有运行）
@@ -174,6 +290,9 @@ stop() {
         echo "   ⚠️ 等待超时，强制关闭"
         log "优雅关闭超时"
     fi
+
+    # 备份状态文件（无论是否超时）
+    backup_state
 
     # 关闭会话
     tmux kill-session -t "$SESSION"
@@ -507,6 +626,8 @@ help() {
   queue-list  查看队列中的任务
   queue-next  执行队列中下一个任务
   queue-clear 清空任务队列
+  backups     查看状态备份历史
+  restore     恢复指定的状态备份
   help        显示此帮助
 
 示例:
@@ -518,6 +639,8 @@ help() {
   $0 send-file ~/tasks/today.md   # 从文件发送
   $0 send-wait 60 "请完成后回复 OK" # 发送并等待响应
   $0 queue "明天处理这个任务"       # 添加到队列
+  $0 backups                      # 查看状态备份
+  $0 restore state-20251231-1200  # 恢复指定备份
 
 快捷键（在 tmux 会话内）:
   Ctrl+b, d   分离会话（后台运行）
@@ -541,6 +664,8 @@ case "$1" in
     queue-list)  queue_list ;;
     queue-next)  queue_next ;;
     queue-clear) queue_clear ;;
+    backups)     list_backups ;;
+    restore)     restore_backup "$2" ;;
     help|--help|-h) help ;;
     *)
         if [ -z "$1" ]; then
