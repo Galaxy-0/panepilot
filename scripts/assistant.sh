@@ -1,6 +1,6 @@
 #!/bin/bash
 # research-assistant.sh - 研究助手管理脚本
-# 管理一个持久化的 Claude Code 交互会话
+# 管理持久化的 Claude Code 交互会话（支持多会话）
 
 set -o pipefail  # 管道中的错误也会被捕获
 
@@ -11,16 +11,18 @@ CONFIG_FILE="$(dirname "$SCRIPT_DIR")/config/crew.conf"
 # ========== 默认配置 ==========
 # 这些值会被 config/crew.conf 覆盖（如果存在）
 
-SESSION_NAME="research-assistant"
+DEFAULT_SESSION="default"       # 默认会话名
+SESSION_PREFIX="claude-crew"    # tmux 会话前缀
 WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
 LOG_DIR="$WORK_DIR/logs"
-STATE_DIR="$WORK_DIR/.crew"
-STATE_FILE="$STATE_DIR/state.md"
-HISTORY_DIR="$STATE_DIR/history"
+BASE_STATE_DIR="$WORK_DIR/.crew"
 MAX_STATE_BACKUPS=20
 QUEUE_DIR="$WORK_DIR/tasks/queue"
 GRACEFUL_TIMEOUT=30
 DEBUG=0
+
+# 当前操作的会话名（可通过 -s 参数指定）
+CURRENT_SESSION=""
 
 # ========== 加载配置 ==========
 load_config() {
@@ -29,9 +31,23 @@ load_config() {
         source "$CONFIG_FILE"
         [ "$DEBUG" = "1" ] && echo "[DEBUG] 已加载配置: $CONFIG_FILE"
     fi
-    # 派生变量（在加载配置后计算）
-    LOG_FILE="$LOG_DIR/assistant.log"
-    SESSION="$SESSION_NAME"
+}
+
+# 设置会话相关的路径（在确定会话名后调用）
+setup_session_paths() {
+    local session_name="$1"
+
+    # tmux 会话名
+    SESSION="${SESSION_PREFIX}-${session_name}"
+
+    # 会话特定的目录
+    STATE_DIR="$BASE_STATE_DIR/sessions/$session_name"
+    STATE_FILE="$STATE_DIR/state.md"
+    HISTORY_DIR="$STATE_DIR/history"
+    SESSION_LOG_DIR="$LOG_DIR/sessions/$session_name"
+    LOG_FILE="$LOG_DIR/${session_name}.log"
+
+    [ "$DEBUG" = "1" ] && echo "[DEBUG] 会话: $SESSION, 状态目录: $STATE_DIR"
 }
 
 # 立即加载配置
@@ -84,8 +100,9 @@ check_deps() {
 # 确保工作目录存在
 ensure_dirs() {
     mkdir -p "$LOG_DIR" 2>/dev/null || warn "无法创建日志目录: $LOG_DIR"
-    mkdir -p "$WORK_DIR/.crew" 2>/dev/null || warn "无法创建状态目录: $WORK_DIR/.crew"
+    mkdir -p "$STATE_DIR" 2>/dev/null || warn "无法创建状态目录: $STATE_DIR"
     mkdir -p "$HISTORY_DIR" 2>/dev/null || warn "无法创建历史目录: $HISTORY_DIR"
+    mkdir -p "$SESSION_LOG_DIR" 2>/dev/null || warn "无法创建会话日志目录: $SESSION_LOG_DIR"
 }
 
 # ========== 状态历史备份 ==========
@@ -325,14 +342,60 @@ attach() {
 
 # 查看状态
 status() {
+    echo "📊 会话状态"
+    echo "   会话名: $CURRENT_SESSION"
+    echo "   tmux: $SESSION"
+    echo ""
+
     if tmux has-session -t "$SESSION" 2>/dev/null; then
         echo "✅ 助手运行中"
-        echo "   会话: $SESSION"
         echo "   使用 '$0 attach' 进入"
     else
         echo "⏹️ 助手未运行"
         echo "   使用 '$0 start' 启动"
     fi
+}
+
+# 列出所有 Claude Crew 会话
+list_sessions() {
+    echo "📋 所有 Claude Crew 会话:"
+    echo ""
+
+    local running_sessions=$(tmux ls 2>/dev/null | grep "^${SESSION_PREFIX}-" | cut -d: -f1)
+    local state_dirs=$(ls -1 "$BASE_STATE_DIR/sessions" 2>/dev/null)
+
+    # 合并运行中和有状态的会话
+    local all_sessions=$(echo -e "$running_sessions\n$state_dirs" | sed "s/^${SESSION_PREFIX}-//" | sort -u | grep -v "^$")
+
+    if [ -z "$all_sessions" ]; then
+        echo "   没有会话"
+        return 0
+    fi
+
+    local i=1
+    while IFS= read -r session_name; do
+        local tmux_name="${SESSION_PREFIX}-${session_name}"
+        local state_file="$BASE_STATE_DIR/sessions/$session_name/state.md"
+
+        local status_icon="⏹️"
+        local status_text="已停止"
+
+        if tmux has-session -t "$tmux_name" 2>/dev/null; then
+            status_icon="✅"
+            status_text="运行中"
+        fi
+
+        local has_state=""
+        if [ -f "$state_file" ]; then
+            has_state=" (有状态)"
+        fi
+
+        printf "  %2d. %s %-20s %s%s\n" "$i" "$status_icon" "$session_name" "$status_text" "$has_state"
+        i=$((i + 1))
+    done <<< "$all_sessions"
+
+    echo ""
+    echo "使用 '$0 -s <名称> <命令>' 操作特定会话"
 }
 
 # 实时监控会话输出（只读）
@@ -608,16 +671,20 @@ queue_clear() {
 # 帮助信息
 help() {
     cat << EOF
-🔬 研究助手管理器
+🔬 研究助手管理器（支持多会话）
 
-用法: $0 <命令>
+用法: $0 [-s <会话名>] <命令>
+
+选项:
+  -s <名称>   指定会话名 (默认: $DEFAULT_SESSION)
 
 命令:
   start       启动助手（在 tmux 中运行 Claude Code）
   stop        优雅停止助手（等待状态保存）
   stop-force  强制停止助手（不等待）
   attach      进入助手会话（交互对话）
-  status      查看助手状态
+  status      查看当前会话状态
+  list        列出所有会话
   watch       实时监控助手输出（只读）
   send <msg>  发送任务给助手（不进入会话）
   send-wait   发送任务并等待响应
@@ -631,16 +698,13 @@ help() {
   help        显示此帮助
 
 示例:
-  $0 start                        # 启动助手
-  $0 attach                       # 进入对话
-  $0 watch                        # 监控输出（默认30行）
-  $0 watch 50                     # 监控最后50行
-  $0 send "分析今天的论文"          # 发送任务
-  $0 send-file ~/tasks/today.md   # 从文件发送
-  $0 send-wait 60 "请完成后回复 OK" # 发送并等待响应
-  $0 queue "明天处理这个任务"       # 添加到队列
-  $0 backups                      # 查看状态备份
-  $0 restore state-20251231-1200  # 恢复指定备份
+  $0 start                        # 启动默认会话
+  $0 -s research start            # 启动名为 research 的会话
+  $0 -s project-a attach          # 进入 project-a 会话
+  $0 list                         # 列出所有会话
+  $0 -s research send "分析论文"   # 向 research 会话发送任务
+  $0 watch                        # 监控默认会话输出
+  $0 -s dev watch 50              # 监控 dev 会话最后50行
 
 快捷键（在 tmux 会话内）:
   Ctrl+b, d   分离会话（后台运行）
@@ -649,13 +713,32 @@ help() {
 EOF
 }
 
-# 主入口
+# ========== 主入口 ==========
+
+# 解析 -s 选项
+while getopts "s:h" opt; do
+    case $opt in
+        s) CURRENT_SESSION="$OPTARG" ;;
+        h) help; exit 0 ;;
+        *) help; exit 1 ;;
+    esac
+done
+shift $((OPTIND - 1))
+
+# 设置会话名（如未指定则使用默认）
+CURRENT_SESSION="${CURRENT_SESSION:-$DEFAULT_SESSION}"
+
+# 初始化会话路径
+setup_session_paths "$CURRENT_SESSION"
+
+# 命令分发
 case "$1" in
     start)       start ;;
     stop)        stop ;;
     stop-force)  stop-force ;;
     attach)      attach ;;
     status)      status ;;
+    list)        list_sessions ;;
     watch)       watch_output "$2" "$3" ;;
     send)        shift; send "$@" ;;
     send-wait)   shift; send_wait "$@" ;;

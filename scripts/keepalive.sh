@@ -1,6 +1,7 @@
 #!/bin/bash
 # assistant-keepalive.sh - 助手保活 & 健康维护
 # 建议每小时运行一次 (cron)
+# 支持多会话: keepalive.sh [-s <session>]
 
 # 获取脚本所在目录
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -8,28 +9,48 @@ CONFIG_FILE="$(dirname "$SCRIPT_DIR")/config/crew.conf"
 ASSISTANT="$SCRIPT_DIR/assistant.sh"
 
 # ========== 默认配置 ==========
-SESSION_NAME="research-assistant"
+DEFAULT_SESSION="default"
+SESSION_PREFIX="claude-crew"
 WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
 LOG_DIR="$WORK_DIR/logs"
-LAST_COMPACT_FILE="$WORK_DIR/.state/last-compact"
-LAST_ROTATE_FILE="$WORK_DIR/.state/last-rotate"
+BASE_STATE_DIR="$WORK_DIR/.crew"
 COMPACT_INTERVAL=21600  # 6 小时
 LOG_RETENTION_DAYS=7
-STATE_FILE="$WORK_DIR/.crew/state.md"
-HISTORY_DIR="$WORK_DIR/.crew/history"
 MAX_STATE_BACKUPS=20
+
+# 当前会话名
+CURRENT_SESSION=""
 
 # ========== 加载配置 ==========
 if [ -f "$CONFIG_FILE" ]; then
     # shellcheck source=/dev/null
     source "$CONFIG_FILE"
 fi
-SESSION="$SESSION_NAME"
-LOG_FILE="$LOG_DIR/keepalive.log"
+
+# 解析 -s 选项
+while getopts "s:" opt; do
+    case $opt in
+        s) CURRENT_SESSION="$OPTARG" ;;
+        *) echo "用法: $0 [-s <会话名>]"; exit 1 ;;
+    esac
+done
+
+# 设置会话名
+CURRENT_SESSION="${CURRENT_SESSION:-$DEFAULT_SESSION}"
+
+# 设置会话相关路径
+SESSION="${SESSION_PREFIX}-${CURRENT_SESSION}"
+STATE_DIR="$BASE_STATE_DIR/sessions/$CURRENT_SESSION"
+STATE_FILE="$STATE_DIR/state.md"
+HISTORY_DIR="$STATE_DIR/history"
+LAST_COMPACT_FILE="$BASE_STATE_DIR/sessions/$CURRENT_SESSION/.last-compact"
+LAST_ROTATE_FILE="$WORK_DIR/.state/last-rotate"  # 日志轮转是全局的
+LOG_FILE="$LOG_DIR/keepalive-${CURRENT_SESSION}.log"
 
 # 确保目录存在
 mkdir -p "$LOG_DIR" 2>/dev/null
 mkdir -p "$WORK_DIR/.state" 2>/dev/null
+mkdir -p "$STATE_DIR" 2>/dev/null
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -42,7 +63,7 @@ check_alive() {
 
 # ========== 心跳检测 ==========
 HEARTBEAT_TIMEOUT=60  # 等待心跳响应的超时时间（秒）
-LAST_HEARTBEAT_FILE="$WORK_DIR/.state/last-heartbeat"
+LAST_HEARTBEAT_FILE="$STATE_DIR/.last-heartbeat"
 
 # 获取会话最新输出的哈希值（跨平台）
 get_pane_hash() {
@@ -220,8 +241,8 @@ do_compact() {
 }
 
 # ========== 会话输出捕获 ==========
-SESSION_LOG_DIR="$LOG_DIR/sessions"
-LAST_CAPTURE_FILE="$WORK_DIR/.state/last-capture"
+SESSION_LOG_DIR="$LOG_DIR/sessions/$CURRENT_SESSION"
+LAST_CAPTURE_FILE="$STATE_DIR/.last-capture"
 CAPTURE_INTERVAL=3600  # 每小时捕获一次
 
 # 检查是否需要捕获会话输出
@@ -267,7 +288,7 @@ do_capture() {
 
 # ========== 主逻辑 ==========
 
-log "========== 保活检查 =========="
+log "========== 保活检查 [$CURRENT_SESSION] =========="
 
 # 日志轮转（每天一次）
 if need_rotate; then
@@ -282,11 +303,11 @@ if check_alive; then
     if need_heartbeat; then
         if ! check_heartbeat; then
             log "❌ 心跳检测失败，可能卡住，尝试重启"
-            $ASSISTANT stop-force
+            $ASSISTANT -s "$CURRENT_SESSION" stop-force
             sleep 2
-            $ASSISTANT start
+            $ASSISTANT -s "$CURRENT_SESSION" start
             sleep 5
-            $ASSISTANT send "会话因心跳检测失败重启。请先读取 .crew/state.md 恢复状态。"
+            $ASSISTANT -s "$CURRENT_SESSION" send "会话因心跳检测失败重启。请先读取 $STATE_FILE 恢复状态。"
         fi
     fi
 
@@ -302,11 +323,11 @@ if check_alive; then
     fi
 else
     log "❌ 会话已断开，重新启动"
-    $ASSISTANT start
+    $ASSISTANT -s "$CURRENT_SESSION" start
     sleep 5
 
     # 发送恢复消息，引导读取状态文件
-    $ASSISTANT send "会话刚重启。请先读取 .crew/state.md 恢复之前的工作状态，然后继续未完成的任务。"
+    $ASSISTANT -s "$CURRENT_SESSION" send "会话刚重启。请先读取 $STATE_FILE 恢复之前的工作状态，然后继续未完成的任务。"
 fi
 
 log "========== 检查完成 =========="
