@@ -2,9 +2,10 @@
 # nightly-task.sh - 夜间定时任务
 # 被 cron 调用，向研究助手发送夜间研究任务
 
-ASSISTANT="$HOME/scripts/research-assistant.sh"
-TASKS_FILE="$HOME/Project/GalaxyAI/TODO/Daily/tonight-tasks.md"
-LOG_FILE="$HOME/logs/nightly.log"
+SCRIPT_DIR="$HOME/Project/GalaxyAI/claude-crew/scripts"
+ASSISTANT="$SCRIPT_DIR/assistant.sh"
+TASKS_FILE="$HOME/Project/GalaxyAI/claude-crew/tasks/tonight.md"
+LOG_FILE="$HOME/Project/GalaxyAI/claude-crew/logs/nightly.log"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"

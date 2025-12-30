@@ -3,8 +3,8 @@
 # 管理一个持久化的 Claude Code 交互会话
 
 SESSION="research-assistant"
-WORK_DIR="$HOME/Project/GalaxyAI/TODO"
-LOG_FILE="$HOME/logs/assistant.log"
+WORK_DIR="$HOME/Project/GalaxyAI/claude-crew"
+LOG_FILE="$HOME/Project/GalaxyAI/claude-crew/logs/assistant.log"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -72,7 +72,9 @@ send() {
     fi
 
     # 发送消息到 Claude
-    tmux send-keys -t "$SESSION" "$message" Enter
+    # 注意：Enter 发的是 \n（换行），C-m 才是 \r（回车/提交）
+    tmux send-keys -t "$SESSION" -l -- "$message"
+    tmux send-keys -t "$SESSION" C-m
     echo "📤 已发送任务: $message"
     log "发送任务: $message"
 }

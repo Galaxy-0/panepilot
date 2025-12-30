@@ -3,9 +3,10 @@
 # 建议每小时运行一次 (cron)
 
 SESSION="research-assistant"
-ASSISTANT="$HOME/scripts/research-assistant.sh"
-LOG_FILE="$HOME/logs/keepalive.log"
-LAST_COMPACT_FILE="/tmp/assistant-last-compact"
+SCRIPT_DIR="$HOME/Project/GalaxyAI/claude-crew/scripts"
+ASSISTANT="$SCRIPT_DIR/assistant.sh"
+LOG_FILE="$HOME/Project/GalaxyAI/claude-crew/logs/keepalive.log"
+LAST_COMPACT_FILE="$HOME/Project/GalaxyAI/claude-crew/.state/last-compact"
 
 log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
@@ -33,7 +34,12 @@ need_compact() {
 # 执行 compact
 do_compact() {
     log "执行 /compact 压缩上下文"
-    tmux send-keys -t "$SESSION" "/compact" Enter
+    # 先让 Claude 保存状态
+    tmux send-keys -t "$SESSION" -l -- "请立即更新 .crew/state.md 保存当前状态，然后回复 SAVED"
+    tmux send-keys -t "$SESSION" C-m
+    sleep 30  # 等待保存完成
+    tmux send-keys -t "$SESSION" -l -- "/compact"
+    tmux send-keys -t "$SESSION" C-m
     date +%s > "$LAST_COMPACT_FILE"
     sleep 10  # 等待 compact 完成
 }
@@ -54,8 +60,8 @@ else
     $ASSISTANT start
     sleep 5
 
-    # 发送恢复消息
-    $ASSISTANT send "我刚才重启了，请继续之前的工作。如果有未完成的任务，请告诉我。"
+    # 发送恢复消息，引导读取状态文件
+    $ASSISTANT send "会话刚重启。请先读取 .crew/state.md 恢复之前的工作状态，然后继续未完成的任务。"
 fi
 
 log "========== 检查完成 =========="

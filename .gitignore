@@ -2,6 +2,10 @@
 *.log
 logs/
 
+# State (runtime data)
+.state/
+.crew/
+
 # OS files
 .DS_Store
 Thumbs.db
