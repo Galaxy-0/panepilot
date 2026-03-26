@@ -1,0 +1,6 @@
+- `./bin/panepilot --config <file> config` loads values from the selected config file instead of only the default config path.
+- The selected config path is visible in operator-facing output so a human can tell which workspace definition is active.
+- A managed tmux session started from a non-default config preserves enough metadata that `./bin/panepilot list` can distinguish that workspace from others.
+- The repo contains at least two example workspace config files that demonstrate managing different roles or sessions without editing one shared env file.
+- Documentation explains the intended multi-workspace flow for this milestone and points operators at the explicit config-selection entrypoint.
+- The milestone is mechanically verifiable by a repository script that exits 0 only when the behaviors above are present.

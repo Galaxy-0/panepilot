@@ -129,10 +129,22 @@ status() {
   if panepilot_has_session; then
     printf '%s\n' "$state"
     printf 'session=%s\n' "$PANEPILOT_SESSION"
+    printf 'config_file=%s\n' "$CONFIG_FILE"
     printf 'work_dir=%s\n' "$PANEPILOT_WORK_DIR"
     printf 'agent_cmd=%s\n' "$PANEPILOT_AGENT_CMD"
+    printf 'team=%s\n' "$(panepilot_team_name)"
+    printf 'role=%s\n' "$(panepilot_workspace_role)"
     if [[ -n "$PANEPILOT_AGENT_ENV_FILE" ]]; then
       printf 'agent_env_file=%s\n' "$PANEPILOT_AGENT_ENV_FILE"
+    fi
+    if [[ -n "$PANEPILOT_GOAL_FILE" ]]; then
+      printf 'goal_file=%s\n' "$PANEPILOT_GOAL_FILE"
+    fi
+    if [[ -n "$PANEPILOT_CRITERIA_FILE" ]]; then
+      printf 'criteria_file=%s\n' "$PANEPILOT_CRITERIA_FILE"
+    fi
+    if [[ -n "$PANEPILOT_VERIFY_CMD" ]]; then
+      printf 'verify_cmd=%s\n' "$PANEPILOT_VERIFY_CMD"
     fi
     if [[ -n "$PANEPILOT_PROCESS_REGEX" ]]; then
       printf 'process_regex=%s\n' "$PANEPILOT_PROCESS_REGEX"
@@ -148,6 +160,7 @@ status() {
   else
     printf '%s\n' "$state"
     printf 'session=%s\n' "$PANEPILOT_SESSION"
+    printf 'config_file=%s\n' "$CONFIG_FILE"
   fi
 }
 
@@ -168,18 +181,81 @@ health() {
   printf 'start_command=%s\n' "$(panepilot_pane_start_command)"
 }
 
+brief() {
+  local team_name workspace_role goal_text criteria_text
+  team_name=$(panepilot_team_name)
+  workspace_role=$(panepilot_workspace_role)
+  goal_text=$(panepilot_goal_text)
+  criteria_text=$(panepilot_criteria_text)
+
+  cat <<EOF
+# PanePilot Goal Brief
+
+Team: $team_name
+Workspace role: $workspace_role
+Workspace session: $PANEPILOT_SESSION
+Workspace directory: $PANEPILOT_WORK_DIR
+
+## Goal
+${goal_text:-No goal file configured. Set PANEPILOT_GOAL_FILE to define the shared objective.}
+
+## Success Criteria
+${criteria_text:-No criteria file configured. Set PANEPILOT_CRITERIA_FILE to define how completion is verified.}
+
+## Operating Guidance
+- Stay aligned to the goal and success criteria above.
+- If work is incomplete, continue breaking it down and advancing the next concrete step.
+- If you believe the work is done, verify against the success criteria before declaring completion.
+- If the session was restarted, recover context from the repo, logs, and recent output before proceeding.
+EOF
+}
+
+send_brief() {
+  send "$(brief)"
+}
+
+verify() {
+  local output status=0
+
+  if ! panepilot_has_verifier; then
+    printf 'verify=not_configured\n'
+    return 2
+  fi
+
+  if output=$(panepilot_run_verify 2>&1); then
+    printf 'verify=pass\n'
+    printf 'verify_cmd=%s\n' "$PANEPILOT_VERIFY_CMD"
+    if [[ -n "$output" ]]; then
+      printf '%s\n' "$output"
+    fi
+    return 0
+  fi
+
+  status=$?
+  printf 'verify=fail\n'
+  printf 'verify_cmd=%s\n' "$PANEPILOT_VERIFY_CMD"
+  printf 'verify_exit_code=%s\n' "$status"
+  if [[ -n "$output" ]]; then
+    printf '%s\n' "$output"
+  fi
+  return 1
+}
+
 list_sessions() {
   require_command tmux
 
-  printf 'session\tstate\tcurrent_command\twork_dir\n'
+  printf 'session\tstate\tteam\trole\tcurrent_command\twork_dir\tconfig_file\n'
   panepilot_list_managed_sessions
 
   if panepilot_has_session && [[ "$(panepilot_session_option "$PANEPILOT_SESSION" "@panepilot_managed")" != "1" ]]; then
-    printf '%s\t%s\t%s\t%s\n' \
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
       "$PANEPILOT_SESSION" \
       "$(panepilot_health_state)" \
+      "$(panepilot_team_name)" \
+      "$(panepilot_workspace_role)" \
       "$(panepilot_pane_current_command)" \
-      "$PANEPILOT_WORK_DIR"
+      "$PANEPILOT_WORK_DIR" \
+      "$CONFIG_FILE"
   fi
 }
 
@@ -229,6 +305,19 @@ doctor() {
     printf 'check_agent_env_file=not_set\n'
   fi
 
+  if command -v "$PANEPILOT_VERIFY_SHELL" >/dev/null 2>&1; then
+    if panepilot_has_verifier; then
+      printf 'check_verify_command=configured\n'
+      printf 'check_verify_shell=ok\n'
+    else
+      printf 'check_verify_command=not_set\n'
+      printf 'check_verify_shell=ok\n'
+    fi
+  else
+    printf 'check_verify_shell=missing\n'
+    failures=$((failures + 1))
+  fi
+
   state=$(panepilot_health_state)
   printf 'session_state=%s\n' "$state"
   if panepilot_state_is_healthy "$state"; then
@@ -263,7 +352,8 @@ send() {
     sleep 3
   fi
 
-  tmux send-keys -t "$PANEPILOT_SESSION" "$message" Enter
+  panepilot_send_text "$PANEPILOT_SESSION" "$message"
+
   printf 'Sent task to %s\n' "$PANEPILOT_SESSION"
   panepilot_log "$LOG_FILE" "sent task: $message"
 }
@@ -319,6 +409,14 @@ agent_cmd=$PANEPILOT_AGENT_CMD
 agent_env_file=$PANEPILOT_AGENT_ENV_FILE
 agent_prelude=$PANEPILOT_AGENT_PRELUDE
 agent_shell=$PANEPILOT_AGENT_SHELL
+team_name=$(panepilot_team_name)
+workspace_role=$(panepilot_workspace_role)
+goal_file=$PANEPILOT_GOAL_FILE
+criteria_file=$PANEPILOT_CRITERIA_FILE
+verify_cmd=$PANEPILOT_VERIFY_CMD
+verify_shell=$PANEPILOT_VERIFY_SHELL
+stop_on_verify=$PANEPILOT_STOP_ON_VERIFY
+verify_retry_interval_seconds=$PANEPILOT_VERIFY_RETRY_INTERVAL_SECONDS
 process_regex=$PANEPILOT_PROCESS_REGEX
 ready_regex=$PANEPILOT_READY_REGEX
 error_regex=$PANEPILOT_ERROR_REGEX
@@ -337,6 +435,9 @@ help() {
   cat <<EOF
 Usage: $SELF_CMD <command>
 
+Global options (handled by ./bin/panepilot):
+  --config <file>
+
 Commands:
   start
   stop
@@ -347,11 +448,14 @@ Commands:
   health
   list
   doctor
+  verify
   wait-ready [seconds]
   capture [lines]
   logs [component] [lines]
   send <message>
   send-file <file>
+  brief
+  send-brief
   config
   help
 EOF
@@ -367,11 +471,14 @@ case "${1:-}" in
   health) health ;;
   list) list_sessions ;;
   doctor) doctor ;;
+  verify) verify ;;
   wait-ready) shift; wait_ready "${1:-}" ;;
   capture) shift; capture "${1:-}" ;;
   logs) shift; logs "${1:-}" "${2:-}" ;;
   send) shift; send "$@" ;;
   send-file) shift; send_file "${1:-}" ;;
+  brief) brief ;;
+  send-brief) send_brief ;;
   config) show_config ;;
   help|--help|-h) help ;;
   "") status ;;

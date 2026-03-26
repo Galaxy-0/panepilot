@@ -17,6 +17,15 @@ PANEPILOT_AGENT_CMD=${PANEPILOT_AGENT_CMD:-claude}
 PANEPILOT_AGENT_ENV_FILE=${PANEPILOT_AGENT_ENV_FILE:-}
 PANEPILOT_AGENT_PRELUDE=${PANEPILOT_AGENT_PRELUDE:-}
 PANEPILOT_AGENT_SHELL=${PANEPILOT_AGENT_SHELL:-bash}
+PANEPILOT_TEAM_NAME=${PANEPILOT_TEAM_NAME:-}
+PANEPILOT_WORKSPACE_ROLE=${PANEPILOT_WORKSPACE_ROLE:-}
+PANEPILOT_GOAL_FILE=${PANEPILOT_GOAL_FILE:-}
+PANEPILOT_CRITERIA_FILE=${PANEPILOT_CRITERIA_FILE:-}
+PANEPILOT_VERIFY_CMD=${PANEPILOT_VERIFY_CMD:-}
+PANEPILOT_VERIFY_SHELL=${PANEPILOT_VERIFY_SHELL:-bash}
+PANEPILOT_STOP_ON_VERIFY=${PANEPILOT_STOP_ON_VERIFY:-0}
+PANEPILOT_VERIFY_RETRY_INTERVAL_SECONDS=${PANEPILOT_VERIFY_RETRY_INTERVAL_SECONDS:-1800}
+PANEPILOT_VERIFY_RETRY_MESSAGE=${PANEPILOT_VERIFY_RETRY_MESSAGE:-Verification still fails. Continue working toward the goal and success criteria, and report blockers clearly if stuck.}
 PANEPILOT_PROCESS_REGEX=${PANEPILOT_PROCESS_REGEX:-}
 PANEPILOT_READY_REGEX=${PANEPILOT_READY_REGEX:-}
 PANEPILOT_ERROR_REGEX=${PANEPILOT_ERROR_REGEX:-}
@@ -59,6 +68,49 @@ require_readable_file() {
     printf 'Missing readable file: %s\n' "$file" >&2
     exit 1
   fi
+}
+
+panepilot_read_optional_file() {
+  local file="$1"
+
+  if [[ -z "$file" ]]; then
+    return 0
+  fi
+
+  require_readable_file "$file"
+  cat "$file"
+}
+
+panepilot_workspace_role() {
+  printf '%s\n' "${PANEPILOT_WORKSPACE_ROLE:-unassigned}"
+}
+
+panepilot_team_name() {
+  printf '%s\n' "${PANEPILOT_TEAM_NAME:-solo}"
+}
+
+panepilot_goal_text() {
+  panepilot_read_optional_file "$PANEPILOT_GOAL_FILE"
+}
+
+panepilot_criteria_text() {
+  panepilot_read_optional_file "$PANEPILOT_CRITERIA_FILE"
+}
+
+panepilot_has_verifier() {
+  [[ -n "$PANEPILOT_VERIFY_CMD" ]]
+}
+
+panepilot_run_verify() {
+  if ! panepilot_has_verifier; then
+    printf 'No verifier configured. Set PANEPILOT_VERIFY_CMD.\n' >&2
+    return 2
+  fi
+
+  (
+    cd "$PANEPILOT_WORK_DIR"
+    exec "$PANEPILOT_VERIFY_SHELL" -lc "$PANEPILOT_VERIFY_CMD"
+  )
 }
 
 panepilot_agent_program() {
@@ -123,6 +175,21 @@ panepilot_pane_start_command() {
 panepilot_capture_output() {
   local lines="${1:-$PANEPILOT_CAPTURE_LINES}"
   tmux capture-pane -pt "$(panepilot_pane_target)" -S "-$lines"
+}
+
+panepilot_send_text() {
+  local session="$1"
+  local message="$2"
+  local buffer_name="${session}_send"
+
+  if [[ "$message" == *$'\n'* ]]; then
+    printf '%s' "$message" | tmux load-buffer -b "$buffer_name" -
+    tmux paste-buffer -d -b "$buffer_name" -t "${session}:0"
+    tmux send-keys -t "$session" Enter
+    return 0
+  fi
+
+  tmux send-keys -t "$session" -- "$message" Enter
 }
 
 panepilot_matches_regex() {
@@ -193,6 +260,11 @@ panepilot_mark_session_metadata() {
   panepilot_set_session_option "$session" "@panepilot_managed" "1"
   panepilot_set_session_option "$session" "@panepilot_work_dir" "$PANEPILOT_WORK_DIR"
   panepilot_set_session_option "$session" "@panepilot_agent_cmd" "$PANEPILOT_AGENT_CMD"
+  panepilot_set_session_option "$session" "@panepilot_team_name" "$(panepilot_team_name)"
+  panepilot_set_session_option "$session" "@panepilot_workspace_role" "$(panepilot_workspace_role)"
+  panepilot_set_session_option "$session" "@panepilot_goal_file" "$PANEPILOT_GOAL_FILE"
+  panepilot_set_session_option "$session" "@panepilot_criteria_file" "$PANEPILOT_CRITERIA_FILE"
+  panepilot_set_session_option "$session" "@panepilot_verify_cmd" "$PANEPILOT_VERIFY_CMD"
   panepilot_set_session_option "$session" "@panepilot_process_regex" "$PANEPILOT_PROCESS_REGEX"
   panepilot_set_session_option "$session" "@panepilot_ready_regex" "$PANEPILOT_READY_REGEX"
   panepilot_set_session_option "$session" "@panepilot_error_regex" "$PANEPILOT_ERROR_REGEX"
@@ -256,10 +328,20 @@ panepilot_list_managed_sessions() {
       continue
     fi
 
-    local state current_command work_dir
+    local state current_command work_dir team_name workspace_role config_file
     state=$(panepilot_session_health_state "$session")
     current_command=$(tmux display-message -p -t "${session}:0" '#{pane_current_command}')
     work_dir=$(panepilot_session_option "$session" "@panepilot_work_dir")
-    printf '%s\t%s\t%s\t%s\n' "$session" "$state" "$current_command" "$work_dir"
+    team_name=$(panepilot_session_option "$session" "@panepilot_team_name")
+    workspace_role=$(panepilot_session_option "$session" "@panepilot_workspace_role")
+    config_file=$(panepilot_session_option "$session" "@panepilot_config_file")
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+      "$session" \
+      "$state" \
+      "${team_name:-solo}" \
+      "${workspace_role:-unassigned}" \
+      "$current_command" \
+      "$work_dir" \
+      "${config_file:-$CONFIG_FILE}"
   done
 }

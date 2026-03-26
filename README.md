@@ -2,10 +2,10 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-Workspace management for terminal-native coding agents and agent teams.
+Operator layer for persistent AI coding workspaces.
 
-PanePilot gives agent CLIs a stable operating surface: start a workspace once,
-detach from it, reattach later, inject tasks from scripts, inspect runtime
+PanePilot turns terminal-native coding agents into durable workspaces you can
+operate: start once, detach/reattach, inject tasks from scripts, inspect
 health, and recover sessions when they drift.
 
 It is designed for real machines, not demo shells.
@@ -14,7 +14,23 @@ It is designed for real machines, not demo shells.
 
 ## One-line Pitch
 
-PanePilot is a workspace manager for terminal-native coding agents.
+PanePilot is the operator surface for long-lived AI coding workspaces.
+
+You bring the runtime (Codex, Claude Code, OpenHands, OpenClaw, or your own
+agent CLI). PanePilot manages the workspace.
+
+If tmux is the persistence layer, PanePilot is the control plane.
+
+## Product Direction
+
+PanePilot is intentionally staged:
+
+- `Workspace Ops`: run one or many persistent workspaces reliably.
+- `Goal-Driven Supervision`: attach goal/criteria/verifier and keep pushing until acceptance passes.
+- `Team Control Plane`: role-bearing workspaces with explicit handoff and team-level status.
+
+The roadmap spells out the representative CLI surfaces, core data structures,
+and user stories for each stage. Details live in [ROADMAP.md](ROADMAP.md).
 
 ## Why it exists
 
@@ -25,7 +41,7 @@ closer to workspace management than one-off terminal sessions:
 - send prompts without attaching to the pane
 - keep one agent pinned to one workspace
 - manage multiple workspaces across repos
-- understand which workspace is healthy, blocked, or broken
+- understand which workspace is healthy, starting, or broken
 - recover the session if the agent exits
 - schedule recurring prompts with cron
 - keep logs and local state out of the repo
@@ -42,8 +58,9 @@ PanePilot adds:
 - ready detection
 - conditional recovery instead of blind restarts
 - runtime profiles for different agent CLIs
+- goal, criteria, verifier, and role metadata for persistent workspaces
 - a stable command surface for status, capture, logs, and task injection
-- a path toward managing multiple agent workspaces as one system
+- a path toward managing multiple workspaces as one system
 
 If your answer is "I can already do this in tmux", that is true for the first
 10 minutes. PanePilot exists for the third day of managing the same agent
@@ -53,11 +70,12 @@ workspace, or the fifth workspace on the same machine.
 
 Today, PanePilot is strongest as:
 
-- a single-agent workspace manager
-- an operator surface for long-running terminal agent sessions
-- a base layer for future multi-agent workspace coordination
+- `Workspace Ops` for a single long-running agent workspace
+- a practical base for multi-workspace setups via `--config`
+- an early `Goal-Driven Supervision` loop via `brief`, `verify`, and `keepalive.sh`
 
-It is not yet a full team control plane, but that is the direction.
+It is not an agent runtime, and it is not yet a full team control plane. It is
+the operator layer between an agent CLI and a real machine.
 
 ## What it supports
 
@@ -98,11 +116,29 @@ If your agent needs local API credentials, also set:
 
 - `PANEPILOT_AGENT_ENV_FILE`, for example `"$HOME/.codex/crs_oai.env"`
 
+If you want the workspace to operate against an explicit mission, also set:
+
+- `PANEPILOT_TEAM_NAME`
+- `PANEPILOT_WORKSPACE_ROLE`
+- `PANEPILOT_GOAL_FILE`
+- `PANEPILOT_CRITERIA_FILE`
+- `PANEPILOT_VERIFY_CMD`
+
 Then start the session:
 
 ```bash
 ./bin/panepilot start
 ```
+
+For named workspace configs, use explicit config selection:
+
+```bash
+./bin/panepilot --config ./examples/workspaces/builder.env start
+./bin/panepilot --config ./examples/workspaces/reviewer.env start
+./bin/panepilot list
+```
+
+This avoids manual env juggling when you operate multiple workspaces on one machine.
 
 Common commands:
 
@@ -111,6 +147,7 @@ Common commands:
 ./bin/panepilot health
 ./bin/panepilot list
 ./bin/panepilot doctor
+./bin/panepilot verify
 ./bin/panepilot restart-if-unhealthy
 ./bin/panepilot wait-ready 20
 ./bin/panepilot attach
@@ -118,6 +155,8 @@ Common commands:
 ./bin/panepilot logs keepalive 50
 ./bin/panepilot send "Review the open TODOs in this repo."
 ./bin/panepilot send-file ./tasks/example-nightly.md
+./bin/panepilot brief
+./bin/panepilot send-brief
 ./bin/panepilot config
 ```
 
@@ -147,6 +186,11 @@ Example:
 ```bash
 PANEPILOT_AGENT_CMD="codex"
 PANEPILOT_AGENT_ENV_FILE="$HOME/.codex/crs_oai.env"
+PANEPILOT_TEAM_NAME="core"
+PANEPILOT_WORKSPACE_ROLE="builder"
+PANEPILOT_GOAL_FILE="$HOME/work/my-project/tasks/goal.md"
+PANEPILOT_CRITERIA_FILE="$HOME/work/my-project/tasks/criteria.md"
+PANEPILOT_VERIFY_CMD="./scripts/verify-goal.sh"
 PANEPILOT_PROCESS_REGEX="^(node|codex)$"
 PANEPILOT_READY_REGEX="OpenAI Codex|Use /skills|100% left"
 PANEPILOT_ERROR_REGEX="Missing environment variable"
@@ -162,18 +206,48 @@ See:
 - `examples/codex.env`
 - `examples/claude.env`
 - `examples/openclaw.env`
+- `examples/workspaces/builder.env`
+- `examples/workspaces/reviewer.env`
 - `docs/runtimes.md`
+
+For multi-workspace operations, pass the config file explicitly on every command:
+
+```bash
+./bin/panepilot --config ./examples/workspaces/builder.env status
+./bin/panepilot --config ./examples/workspaces/reviewer.env send-brief
+./bin/panepilot --config ./examples/workspaces/reviewer.env config
+```
+
+`./bin/panepilot config` and `./bin/panepilot status` show the selected `config_file`,
+and `./bin/panepilot list` includes a `config_file` column so you can distinguish
+managed workspaces started from different files.
 
 Useful operational commands:
 
 - `./bin/panepilot health` for the current runtime state
 - `./bin/panepilot list` to inspect managed tmux sessions
 - `./bin/panepilot doctor` to validate config, runtime command, env file, and session state
+- `./bin/panepilot verify` to run the goal verifier and return pass/fail
+- `./bin/panepilot brief` to render the goal, criteria, and role for the current workspace
+- `./bin/panepilot send-brief` to inject that brief into the running workspace
 - `./bin/panepilot restart-if-unhealthy` to recover only when state is not healthy
 - `./bin/panepilot wait-ready 20` to block until the pane becomes ready
 - `./bin/panepilot capture 120` to inspect the current pane buffer
 - `./bin/panepilot logs assistant 50` to tail PanePilot logs
 - `./bin/panepilot logs keepalive 50` to inspect restart behavior
+- `./bin/panepilot logs verify 50` to inspect verifier history and output
+
+## Evaluation
+
+To evaluate whether PanePilot is actually helping a single Codex workspace,
+use the benchmark in `docs/single-codex-benchmark.md`.
+
+The benchmark defines:
+
+- a primary metric: `OMVC` (`Operator Minutes Per Verified Completion`)
+- guardrails: `VCR`, `MRT`, and `UUMR`
+- baseline vs PanePilot comparison rules
+- event logging fields and scorecard templates
 
 ## Optional Automation
 
@@ -183,14 +257,26 @@ Keep the session alive and compact the context every few hours:
 0 * * * * /path/to/panepilot/scripts/keepalive.sh
 ```
 
-Send a nightly task prompt from a file:
+Send a nightly task prompt from a file (example):
 
 ```bash
-0 22 * * * /path/to/panepilot/scripts/tasks/nightly.sh
+0 22 * * * cd /path/to/panepilot && ./bin/panepilot --config /path/to/workspace.env send-file /path/to/nightly.md
 ```
 
 You can use `tasks/example-nightly.md` as a starting point and copy it to your
 own `tasks/nightly.md`.
+
+For goal-driven runs, use:
+
+- `tasks/example-goal.md`
+- `tasks/example-criteria.md`
+- `scripts/verify-example.sh`
+
+`keepalive.sh` now supports a verification loop:
+
+- if the workspace is unhealthy, restart it
+- if the workspace is healthy but `PANEPILOT_VERIFY_CMD` still fails, log the failure and periodically remind the agent to keep pushing
+- if verification passes and `PANEPILOT_STOP_ON_VERIFY=1`, stop the session automatically
 
 ## Tmux Shortcuts
 
@@ -216,6 +302,12 @@ workflow orchestration.
 No. Subagents are short-lived task delegation. PanePilot is about persistent
 workspaces and, over time, persistent agent team coordination.
 
+### What does "goal-driven" mean here?
+
+It means a workspace can carry explicit goal and success criteria files, plus a
+role inside a broader team. It can also run a verifier command that decides
+whether the goal has actually been met. See `docs/goal-driven.md`.
+
 ### Does it require tmux expertise?
 
 Not much. You still benefit from knowing basic tmux keys, but the day-to-day
@@ -233,19 +325,19 @@ Tune:
 
 Short version:
 
-- now: single-agent workspace manager
-- next: multi-workspace manager
-- later: agent team workspace control plane
+- `Workspace Ops`: reliable operation of one or many persistent workspaces
+- `Goal-Driven Supervision`: acceptance-driven keepalive and recovery loops
+- `Team Control Plane`: role-bearing workspaces with explicit handoff and supervision
 
-See [ROADMAP.md](ROADMAP.md).
+Goal-driven workspace briefs are the first bridge in that direction. See
+[ROADMAP.md](ROADMAP.md) and `docs/goal-driven.md`.
 
 ## Launch Assets
 
+- `docs/single-codex-benchmark.md`
 - `docs/demo-script.md`
 - `docs/launch-post.md`
-- `docs/launch/x-post.md`
-- `docs/launch/reddit-post.md`
-- `docs/launch/hn-post.md`
+- `docs/publish-checklist.md`
 
 ## Contributing
 

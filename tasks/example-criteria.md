@@ -1,0 +1,5 @@
+- The operator can start, stop, inspect, and recover long-lived agent workspaces reliably.
+- Workspace metadata such as role and team identity is visible in status and list surfaces.
+- Shared goal and success criteria can be injected into a workspace without manual copy-paste.
+- A verifier command can return exit code 0 when the expected product state is reached.
+- The product direction from single workspace to team control plane is explicit in the docs.

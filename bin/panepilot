@@ -2,5 +2,61 @@
 set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-export PANEPILOT_ENTRYPOINT="./bin/panepilot"
-exec "$SCRIPT_DIR/../scripts/assistant.sh" "$@"
+
+show_usage() {
+  cat <<'EOF'
+Usage: ./bin/panepilot [--config <file>] <command> [args]
+
+Global options:
+  --config <file>   Load PanePilot settings from the given config file.
+  --help, -h        Show help.
+
+Run `./bin/panepilot help` for command details.
+EOF
+}
+
+args=()
+config_file=""
+
+while (( $# > 0 )); do
+  case "$1" in
+    --config)
+      if (( $# < 2 )); then
+        printf 'Missing value for --config\n' >&2
+        exit 1
+      fi
+      config_file="$2"
+      shift 2
+      ;;
+    --config=*)
+      config_file="${1#--config=}"
+      shift
+      ;;
+    --help|-h)
+      show_usage
+      exit 0
+      ;;
+    --)
+      shift
+      while (( $# > 0 )); do
+        args+=("$1")
+        shift
+      done
+      break
+      ;;
+    *)
+      args+=("$1")
+      shift
+      ;;
+  esac
+done
+
+if [[ -n "$config_file" ]]; then
+  printf -v quoted_config_file '%q' "$config_file"
+  export PANEPILOT_CONFIG_FILE="$config_file"
+  export PANEPILOT_ENTRYPOINT="./bin/panepilot --config $quoted_config_file"
+else
+  export PANEPILOT_ENTRYPOINT="./bin/panepilot"
+fi
+
+exec "$SCRIPT_DIR/../scripts/assistant.sh" "${args[@]}"
